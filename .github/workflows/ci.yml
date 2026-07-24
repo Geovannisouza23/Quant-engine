@@ -1,0 +1,145 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+  # `ort`'s `download-binaries` feature fetches ONNX Runtime over HTTPS
+  # during `cargo build`/`cargo check` — no extra CI configuration is
+  # needed for that beyond the runner having outbound network access
+  # (the default), but it does mean the cache key below includes the
+  # ONNX Runtime download cache, not just `~/.cargo` and `target/`.
+  RUST_TOOLCHAIN: "1.96.0"
+
+jobs:
+  fmt:
+    name: fmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: rustup show
+      - run: cargo fmt --check
+
+  clippy:
+    name: clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: rustup show
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cache/ort.pyke.io
+            target
+          key: ${{ runner.os }}-cargo-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-${{ env.RUST_TOOLCHAIN }}-
+      - run: cargo clippy --all-targets -- -D warnings
+
+  # Fast tests only: lib unit tests + the architecture/property/model/
+  # dataset/contract/failure suites, none of which need Docker. The
+  # slower `tests/integration` (real Postgres + NATS via testcontainers)
+  # runs as its own job below so a Docker hiccup doesn't block this one.
+  test:
+    name: test (unit + architecture + property + model + dataset + contract + failure)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: rustup show
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cache/ort.pyke.io
+            target
+          key: ${{ runner.os }}-cargo-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-${{ env.RUST_TOOLCHAIN }}-
+      - run: >
+          cargo test --lib
+          --test architecture --test property --test model
+          --test dataset --test contract --test failure
+
+  test-integration:
+    name: test (integration — real Postgres + NATS)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: rustup show
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cache/ort.pyke.io
+            target
+          key: ${{ runner.os }}-cargo-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-${{ env.RUST_TOOLCHAIN }}-
+      # `testcontainers` talks to the Docker daemon directly — ubuntu-
+      # latest runners ship Docker pre-installed, no extra setup needed.
+      - run: cargo test --test integration -- --test-threads=1
+
+  build:
+    name: build (release, every binary)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: rustup show
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cache/ort.pyke.io
+            target
+          key: ${{ runner.os }}-cargo-release-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-release-${{ env.RUST_TOOLCHAIN }}-
+      - run: >
+          cargo build --release
+          --bin quant-realtime --bin quant-backtest-worker
+          --bin quant-feature-worker --bin quant-optimizer-worker
+          --bin quant-engine
+
+  docker:
+    name: docker build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          tags: quant-engine:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  audit:
+    name: cargo audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  deny:
+    name: cargo deny
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2

@@ -1,0 +1,130 @@
+[package]
+name = "quant-engine"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+description = "Quantitative processing engine for the Aegis trading system (signals, features, backtests, model inference — never order execution)"
+license = "UNLICENSED"
+publish = false
+build = "build.rs"
+
+[lib]
+name = "quant_engine"
+path = "src/lib.rs"
+
+# Binaries under src/bin/ are auto-discovered by Cargo; no [[bin]] needed.
+
+[dependencies]
+# async runtime
+tokio = { version = "1.53.1", features = ["full"] }
+futures = "0.3.33"
+tokio-stream = "0.1.19"
+async-trait = "0.1.89"
+
+# gRPC / protobuf
+tonic = { version = "0.14.6", features = ["transport", "tls-ring"] }
+tonic-prost = "0.14.6"
+tonic-health = "0.14.6"
+tonic-reflection = "0.14.6"
+prost = "0.14.4"
+prost-types = "0.14.4"
+
+# HTTP (health/readiness/metrics only)
+axum = "0.8.9"
+tower = "0.5.3"
+tower-http = { version = "0.7.0", features = ["trace"] }
+
+# messaging
+async-nats = "0.50.0"
+
+# persistence (optional local persistence)
+sqlx = { version = "0.9.0", features = ["runtime-tokio", "tls-rustls", "postgres", "rust_decimal", "uuid", "chrono", "migrate"] }
+
+# financial/numeric types
+rust_decimal = { version = "1.42.1", features = ["maths", "serde-with-str", "std"] }
+rust_decimal_macros = "1.40"
+
+# columnar / parquet export
+arrow = "59.1.0"
+parquet = { version = "59.1.0", default-features = false, features = ["arrow", "zstd"] }
+
+# ONNX inference (always active per project decision — see docs/decisions)
+ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "ndarray", "tracing", "download-binaries", "tls-rustls", "copy-dylibs", "api-24"] }
+ndarray = "0.16"
+
+# serde boundary (application/contracts/infrastructure only — never domain)
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0"
+
+# observability
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
+tracing-opentelemetry = "0.33.0"
+opentelemetry = "0.32.0"
+opentelemetry_sdk = { version = "0.32.1", features = ["rt-tokio"] }
+opentelemetry-otlp = { version = "0.32.0", features = ["grpc-tonic"] }
+opentelemetry-prometheus = "0.32.0"
+opentelemetry-semantic-conventions = "0.32.1"
+prometheus = "0.14"
+
+# CLI / config
+clap = { version = "4.6.4", features = ["derive", "env"] }
+config = "0.15.25"
+
+# errors
+thiserror = "2.0.19"
+anyhow = "1.0.104"
+
+# ids / time
+uuid = { version = "1.24.0", features = ["v4", "serde"] }
+chrono = { version = "0.4.45", features = ["serde"] }
+
+# caching
+moka = { version = "0.12.15", features = ["sync", "future"] }
+
+# hot-swap of loaded models
+arc-swap = "1.7"
+
+# hashing (model artifact + feature-set determinism)
+sha2 = "0.10"
+
+[build-dependencies]
+tonic-prost-build = "0.14.6"
+protoc-bin-vendored = "3.1"
+
+[dev-dependencies]
+criterion = { version = "0.8.2", features = ["html_reports"] }
+proptest = "1.11.0"
+rust_decimal = { version = "1.42.1", features = ["proptest"] }
+tempfile = "3.15"
+testcontainers = "0.27.3"
+testcontainers-modules = { version = "0.15.0", features = ["postgres", "nats"] }
+
+[[bench]]
+name = "indicators"
+harness = false
+
+[[bench]]
+name = "strategies"
+harness = false
+
+[[bench]]
+name = "backtest"
+harness = false
+
+[[bench]]
+name = "features"
+harness = false
+
+[[bench]]
+name = "inference"
+harness = false
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "unwind"
+
+[profile.dev]
+opt-level = 0
