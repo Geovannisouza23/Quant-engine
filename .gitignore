@@ -1,0 +1,29 @@
+# Rust build artifacts
+/target/
+
+# Local environment
+.env
+.env.*
+!.env.example
+
+# Local runtime data
+/data/
+/model-registry/
+/datasets/
+
+# Logs and diagnostics
+*.log
+*.prof
+*.trace
+
+# Coverage and benchmark output
+/coverage/
+/tarpaulin-report.html
+/criterion/
+
+# Editor/OS noise
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
