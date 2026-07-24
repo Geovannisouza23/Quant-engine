@@ -1,0 +1,30 @@
+syntax = "proto3";
+
+package quant.v1;
+
+// A minimal, generic contract for an *external* model-serving system
+// (e.g. a Python model server, KServe, Triton, or a custom in-house
+// service) — this is what `infrastructure::model::grpc::RemoteGrpcModel`
+// calls. Deliberately not part of `QuantEngineService` itself (that
+// contract is what the Trading Core calls *into* this crate; this one is
+// what this crate calls *out* to something else for inference only).
+service ModelInferenceService {
+  rpc Predict(PredictRequest) returns (PredictResponse);
+}
+
+message PredictRequest {
+  string model_name = 1;
+  string model_version = 2;
+  // feature name -> decimal-as-string value; categorical/bool features
+  // are passed through as their canonical string form.
+  map<string, string> features = 3;
+}
+
+message PredictResponse {
+  string predicted_target = 1;
+  string success_probability = 2;
+  string expected_return = 3;
+  string stop_probability = 4;
+  string confidence = 5;
+  repeated string warnings = 6;
+}
