@@ -33,6 +33,7 @@ pub async fn run(app: Application) -> Result<(), BoxError> {
     let grpc_addr: SocketAddr = app.settings.grpc.bind_address().parse()?;
     let http_addr: SocketAddr = app.settings.observability.http_bind_address().parse()?;
     maybe_spawn_consumers(&app).await?;
+    maybe_spawn_label_job(&app);
 
     tokio::select! {
         result = grpc::server::serve(grpc_addr, app.grpc_service) => {
@@ -65,6 +66,41 @@ pub async fn run_worker(app: Application) -> Result<(), BoxError> {
     Ok(())
 }
 
+/// Deliberately called only from [`run`] (`quant-realtime`), never from
+/// [`run_worker`]. `DecisionRepository`/`CandleHistory` are in-memory
+/// and per-process — only `quant-realtime` actually receives live
+/// `EvaluateSignal` calls and creates the `TrainingRecord`s this job
+/// labels, so spawning it in a worker would poll a repository that
+/// never has anything pending. This mirrors a real, already-latent
+/// version of the same problem: the `decision_outcome_received` NATS
+/// consumer *does* run in every worker too (`maybe_spawn_consumers`
+/// above), and a redelivery landing on a worker instead of
+/// `quant-realtime` already fails with "not found" today, for the
+/// identical reason.
+fn maybe_spawn_label_job(app: &Application) {
+    if !app.settings.label.enabled {
+        return;
+    }
+    let job = app.label_pending_decisions.clone();
+    let interval = std::time::Duration::from_secs(app.settings.label.check_interval_secs.max(1));
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(interval);
+        loop {
+            ticker.tick().await;
+            let summary = job.run_once().await;
+            if summary.labeled > 0 || summary.errors > 0 {
+                tracing::info!(
+                    candidates = summary.candidates,
+                    labeled = summary.labeled,
+                    skipped_not_ready = summary.skipped_not_ready,
+                    errors = summary.errors,
+                    "label_pending_decisions tick"
+                );
+            }
+        }
+    });
+}
+
 async fn maybe_spawn_consumers(app: &Application) -> Result<(), BoxError> {
     if let Some(jetstream) = app.jetstream.clone() {
         spawn_consumers(
@@ -72,6 +108,7 @@ async fn maybe_spawn_consumers(app: &Application) -> Result<(), BoxError> {
             &app.settings.nats.stream_prefix,
             app.register_outcome_port.clone(),
             app.reload_model_port.clone(),
+            app.redis_dedup.clone(),
         )
         .await?;
     }
@@ -114,9 +151,14 @@ async fn spawn_consumers(
     stream_prefix: &str,
     register_outcome_port: Arc<dyn RegisterOutcomePort>,
     reload_model_port: Arc<dyn ReloadModelPort>,
+    redis_dedup: Option<crate::infrastructure::cache::RedisDedupStore>,
 ) -> Result<(), BoxError> {
     let stream = nats::get_or_create_stream(&jetstream, stream_prefix).await?;
-    let inbox = Arc::new(Inbox::default());
+    let mut inbox = Inbox::default();
+    if let Some(redis) = redis_dedup {
+        inbox = inbox.with_redis(redis);
+    }
+    let inbox = Arc::new(inbox);
 
     let decision_consumer = nats::get_or_create_consumer(
         &stream,

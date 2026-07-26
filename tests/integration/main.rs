@@ -1,11 +1,9 @@
 //! Integration tests against real Postgres and NATS JetStream containers
 //! (via `testcontainers`) — the two infrastructure adapters that were,
 //! until now, only ever compiled, never actually run against the real
-//! service they target. Needs Docker; run via `make test-integration`
-//! (plain `cargo test` also works as long as a Docker daemon is
-//! reachable — these tests are not behind a feature flag, matching how
-//! the rest of this crate's test suite is organized, but they are the
-//! slowest tests in the repo by a wide margin).
+//! service they target. Needs Docker and opt-in via `RUN_DOCKER_TESTS=1`;
+//! `make test-integration` sets that env var. Plain `cargo test` skips
+//! these container-backed checks so local/unit loops stay offline-safe.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -27,8 +25,24 @@ use quant_engine::infrastructure::messaging::nats::{
 };
 use quant_engine::infrastructure::repository::postgres::PostgresBacktestRepository;
 
+fn docker_tests_disabled(test_name: &str) -> bool {
+    if matches!(
+        std::env::var("RUN_DOCKER_TESTS").as_deref(),
+        Ok("1" | "true" | "TRUE" | "yes" | "YES")
+    ) {
+        false
+    } else {
+        eprintln!("skipping {test_name}: set RUN_DOCKER_TESTS=1 to run Docker-backed tests");
+        true
+    }
+}
+
 #[tokio::test]
 async fn postgres_backtest_repository_round_trips_against_a_real_database() {
+    if docker_tests_disabled("postgres_backtest_repository_round_trips_against_a_real_database") {
+        return;
+    }
+
     let container = Postgres::default()
         .with_db_name("quant_engine")
         .with_user("quant")
@@ -130,6 +144,10 @@ async fn postgres_backtest_repository_round_trips_against_a_real_database() {
 
 #[tokio::test]
 async fn nats_event_bus_publishes_and_a_real_consumer_receives_it() {
+    if docker_tests_disabled("nats_event_bus_publishes_and_a_real_consumer_receives_it") {
+        return;
+    }
+
     let nats_cmd = NatsServerCmd::default().with_jetstream();
     let container = Nats::default()
         .with_cmd(&nats_cmd)

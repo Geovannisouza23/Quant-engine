@@ -1,4 +1,5 @@
 pub mod backtest_repository;
+pub mod candle_history;
 pub mod clock;
 pub mod dataset_sink;
 pub mod decision_repository;
@@ -32,6 +33,7 @@ pub enum RepositoryError {
 pub use backtest_repository::{
     BacktestRecord, BacktestRepository, JobStatus, OptimizationRecord, OptimizationRepository,
 };
+pub use candle_history::CandleHistory;
 pub use clock::Clock;
 pub use dataset_sink::{DatasetExportMetadata, DatasetSink, DatasetSinkError, DatasetWriteReport};
 pub use decision_repository::DecisionRepository;

@@ -7,9 +7,11 @@ pub mod dataset;
 pub mod features;
 pub mod grpc;
 pub mod inference;
+pub mod label;
 pub mod nats;
 pub mod observability;
 pub mod optimizer;
+pub mod redis;
 pub mod settings;
 pub mod strategies;
 pub mod validation;
@@ -19,9 +21,11 @@ pub use dataset::DatasetConfig;
 pub use features::FeatureConfig;
 pub use grpc::GrpcConfig;
 pub use inference::{InferenceConfig, InferenceFailurePolicy, InferenceProvider};
+pub use label::LabelConfig;
 pub use nats::NatsConfig;
 pub use observability::{LogFormat, ObservabilityConfig};
 pub use optimizer::{OptimizerConfig, ResourceSchedulerConfig};
+pub use redis::RedisConfig;
 pub use settings::{DatabaseConfig, HealthConfig, PerformanceConfig, SecurityConfig, Settings};
 pub use strategies::StrategyConfig;
 pub use validation::{ConfigurationError, validate};
@@ -63,6 +67,14 @@ pub fn load() -> Result<Settings, SettingsLoadError> {
 
     validate(&settings)?;
     Ok(settings)
+}
+
+#[cfg(test)]
+pub(crate) fn docker_tests_enabled() -> bool {
+    matches!(
+        std::env::var("RUN_DOCKER_TESTS").as_deref(),
+        Ok("1" | "true" | "TRUE" | "yes" | "YES")
+    )
 }
 
 #[cfg(test)]

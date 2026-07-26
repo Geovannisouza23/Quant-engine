@@ -1,3 +1,19 @@
+# `nats`/`redis` join `aegis-net`, an external network shared with
+# sibling repos (trading-core) — `docker network create aegis-net` once,
+# before `docker compose up` in either repo. This is what lets
+# trading-core's containers resolve `nats`/`redis` by the exact service
+# names below instead of running a second, isolated NATS/Redis. `postgres`
+# deliberately stays OFF aegis-net, on the project-local `quant-net`
+# instead: trading-core has its own service also named `postgres`, and a
+# container attached to both `aegis-net` and its own project network
+# resolves a same-named alias on whichever network its DNS search order
+# happens to check first — verified empirically as a real bug (Go's
+# trading-core/api resolving "postgres" to *this* repo's database and
+# failing auth with the wrong credentials) before this split existed.
+# `quant-realtime`/the 3 workers join both `aegis-net` (nats/redis) and
+# `quant-net` (their own postgres) — see
+# docs/decisions/0009-redis-backed-inbox-extension.md and README.md for
+# the one-time setup step.
 x-common-env: &common-env
   APP_ENV: docker-compose
   QUANT_ENGINE__NATS__URL: nats://nats:4222
@@ -5,9 +21,16 @@ x-common-env: &common-env
   QUANT_ENGINE__NATS__STREAM_PREFIX: quant
   QUANT_ENGINE__DATABASE__URL: postgres://quant:quant@postgres:5432/quant_engine
   QUANT_ENGINE__DATABASE__REQUIRED: "true"
+  QUANT_ENGINE__REDIS__URL: redis://redis:6379
+  QUANT_ENGINE__REDIS__REQUIRED: "false"
   QUANT_ENGINE__OBSERVABILITY__LOG_FORMAT: json
   QUANT_ENGINE__OBSERVABILITY__LOG_LEVEL: info
   QUANT_ENGINE__INFERENCE__PROVIDER: disabled
+
+networks:
+  aegis-net:
+    external: true
+  quant-net:
 
 services:
   nats:
@@ -17,8 +40,29 @@ services:
       - "4222:4222"
     volumes:
       - nats-data:/data
+    networks:
+      - aegis-net
     healthcheck:
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:8222/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  # Shared cross-service cache: market-data caching (trading-core) and
+  # idempotency dedup for the two NATS consumers below (see
+  # src/infrastructure/messaging/nats/inbox.rs) — never a hard
+  # dependency, both fall back to their pre-existing behavior (no cache,
+  # in-memory-only dedup) if this is unavailable.
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    networks:
+      - aegis-net
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
       interval: 10s
       timeout: 3s
       retries: 5
@@ -33,6 +77,8 @@ services:
       - "5433:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
+    networks:
+      - quant-net
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U quant -d quant_engine"]
       interval: 10s
@@ -52,6 +98,9 @@ services:
     ports:
       - "50051:50051"
       - "8081:8081"
+    networks:
+      - aegis-net
+      - quant-net
     environment:
       <<: *common-env
       QUANT_ENGINE__OBSERVABILITY__SERVICE_NAME: quant-realtime
@@ -75,8 +124,8 @@ services:
           cpus: "1.0"
           memory: 512M
     volumes:
-      - model-registry:/app/data/model-registry
-      - datasets:/app/data/datasets
+      - ../shared-data/model-registry:/app/data/model-registry
+      - ../shared-data/datasets:/app/data/datasets
 
   # See `quant_engine::app::run_worker`'s doc comment: today this and
   # the other two worker services all run the same generic
@@ -89,6 +138,9 @@ services:
       context: .
       dockerfile: Dockerfile
     entrypoint: ["quant-backtest-worker"]
+    networks:
+      - aegis-net
+      - quant-net
     environment:
       <<: *common-env
       QUANT_ENGINE__OBSERVABILITY__SERVICE_NAME: quant-backtest-worker
@@ -109,14 +161,17 @@ services:
           cpus: "0.5"
           memory: 512M
     volumes:
-      - model-registry:/app/data/model-registry
-      - datasets:/app/data/datasets
+      - ../shared-data/model-registry:/app/data/model-registry
+      - ../shared-data/datasets:/app/data/datasets
 
   quant-feature-worker:
     build:
       context: .
       dockerfile: Dockerfile
     entrypoint: ["quant-feature-worker"]
+    networks:
+      - aegis-net
+      - quant-net
     environment:
       <<: *common-env
       QUANT_ENGINE__OBSERVABILITY__SERVICE_NAME: quant-feature-worker
@@ -137,14 +192,17 @@ services:
           cpus: "0.5"
           memory: 512M
     volumes:
-      - model-registry:/app/data/model-registry
-      - datasets:/app/data/datasets
+      - ../shared-data/model-registry:/app/data/model-registry
+      - ../shared-data/datasets:/app/data/datasets
 
   quant-optimizer-worker:
     build:
       context: .
       dockerfile: Dockerfile
     entrypoint: ["quant-optimizer-worker"]
+    networks:
+      - aegis-net
+      - quant-net
     environment:
       <<: *common-env
       QUANT_ENGINE__OBSERVABILITY__SERVICE_NAME: quant-optimizer-worker
@@ -165,11 +223,23 @@ services:
           cpus: "0.5"
           memory: 512M
     volumes:
-      - model-registry:/app/data/model-registry
-      - datasets:/app/data/datasets
+      - ../shared-data/model-registry:/app/data/model-registry
+      - ../shared-data/datasets:/app/data/datasets
 
 volumes:
   nats-data:
+  redis-data:
   postgres-data:
-  model-registry:
-  datasets:
+  # model-registry/datasets are deliberately NOT named Docker volumes
+  # here (they were, before this comment) — each service instead bind-
+  # mounts ../shared-data/{model-registry,datasets}, a host directory
+  # one level up from this repo, sibling to it and to trading-core/
+  # training-pipeline. A named volume is scoped to this compose
+  # project alone; training-pipeline's own docker-compose.yml already
+  # bind-mounts the exact same host path (see its own comment) so both
+  # sides read/write the identical files with zero network hop —
+  # `training-pipeline` trains against what `quant-engine` just
+  # exported, and `quant-engine` picks up whatever
+  # `training-pipeline` just promoted, purely through the shared
+  # filesystem. `mkdir -p ../shared-data/{model-registry,datasets}`
+  # once, before first `docker compose up`, in either repo.

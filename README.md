@@ -23,6 +23,23 @@ With Docker:
 make docker-up
 ```
 
+This brings up `nats`, `redis`, and `postgres` alongside `quant-realtime`
+and the three workers, all on `aegis-net` — an **external** Docker
+network shared with `trading-core`'s own `docker-compose.yml`, so its
+`api`/`worker` containers can reach this stack's NATS/Redis by service
+name. One-time setup before bringing up either repo's stack:
+
+```bash
+docker network create aegis-net
+```
+
+This compose file requires its own `nats`/`postgres` (`QUANT_ENGINE__NATS__REQUIRED`/
+`QUANT_ENGINE__DATABASE__REQUIRED` are `"true"` here, though `false` is
+the code default for standalone/local runs) but `redis` stays optional
+(`QUANT_ENGINE__REDIS__REQUIRED: "false"`) — an unreachable Redis just
+falls back to the in-process `moka`-only Inbox dedup. See
+[ADR 0009](docs/decisions/0009-redis-backed-inbox-extension.md).
+
 ## Main Commands
 
 ```bash

@@ -5,9 +5,11 @@ use super::dataset::DatasetConfig;
 use super::features::FeatureConfig;
 use super::grpc::GrpcConfig;
 use super::inference::InferenceConfig;
+use super::label::LabelConfig;
 use super::nats::NatsConfig;
 use super::observability::ObservabilityConfig;
 use super::optimizer::{OptimizerConfig, ResourceSchedulerConfig};
+use super::redis::RedisConfig;
 use super::strategies::StrategyConfig;
 
 /// Optional local persistence. Promoted from "nice to have" to
@@ -97,6 +99,8 @@ impl Default for PerformanceConfig {
 pub struct Settings {
     pub grpc: GrpcConfig,
     pub nats: NatsConfig,
+    pub redis: RedisConfig,
+    pub label: LabelConfig,
     pub database: DatabaseConfig,
     pub observability: ObservabilityConfig,
     pub strategy: StrategyConfig,

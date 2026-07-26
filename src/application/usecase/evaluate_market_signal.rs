@@ -15,7 +15,9 @@ use crate::application::mapper::market_mapper::{
 };
 use crate::application::mapper::signal_mapper::trade_signal_to_dto;
 use crate::application::ports::input::EvaluateSignalPort;
-use crate::application::ports::output::{Clock, DecisionRepository, EventBus, IdentifierGenerator};
+use crate::application::ports::output::{
+    CandleHistory, Clock, DecisionRepository, EventBus, IdentifierGenerator,
+};
 use crate::contracts::events::EventEnvelope;
 use crate::contracts::events::v1::SignalEvaluated;
 use crate::domain::dataset::TrainingRecord;
@@ -24,7 +26,9 @@ use crate::domain::feature::{FeatureContext, FeatureVersion, OnlineFeaturePipeli
 use crate::domain::market::{Candle, CandleSeries, MarketSnapshot, Symbol, Timeframe};
 use crate::domain::services::RegimeDetector;
 use crate::domain::shared::{DecisionId, Id, SignalId};
-use crate::domain::signal::{ActionableSide, Confidence, Reason, SignalAction, TradeSignal};
+use crate::domain::signal::{
+    ActionableSide, Confidence, PriceLevels, Reason, SignalAction, TradeSignal,
+};
 use crate::domain::strategy::{
     EnsembleStrategy, StrategyContext, StrategyParams, StrategyRegistry, TradingStrategy,
     WeightedStrategy,
@@ -42,6 +46,7 @@ pub struct EvaluateMarketSignalUseCase {
     identifiers: Arc<dyn IdentifierGenerator>,
     event_bus: Arc<dyn EventBus>,
     decisions: Arc<dyn DecisionRepository>,
+    candle_history: Arc<dyn CandleHistory>,
 }
 
 impl EvaluateMarketSignalUseCase {
@@ -58,6 +63,7 @@ impl EvaluateMarketSignalUseCase {
         identifiers: Arc<dyn IdentifierGenerator>,
         event_bus: Arc<dyn EventBus>,
         decisions: Arc<dyn DecisionRepository>,
+        candle_history: Arc<dyn CandleHistory>,
     ) -> Self {
         Self {
             strategy_registry,
@@ -71,6 +77,7 @@ impl EvaluateMarketSignalUseCase {
             identifiers,
             event_bus,
             decisions,
+            candle_history,
         }
     }
 
@@ -134,6 +141,14 @@ impl EvaluateSignalPort for EvaluateMarketSignalUseCase {
             .map(candle_from_dto)
             .collect::<Result<_, _>>()?;
         let series = CandleSeries::new(candles)?;
+        // Unconditional and independent of whatever this call decides —
+        // the live feed calls `EvaluateSignal` on every closed candle,
+        // so this is how `CandleHistory` builds itself up with zero new
+        // gRPC surface. Never fails/blocks the RPC (the port itself is
+        // infallible by design).
+        self.candle_history
+            .record(&symbol, timeframe, series.candles())
+            .await;
 
         let now = self.clock.now();
         let quality = series.validate(&symbol, timeframe, now, Duration::hours(1), 1);
@@ -181,25 +196,33 @@ impl EvaluateSignalPort for EvaluateMarketSignalUseCase {
         let result = strategy.evaluate(&context)?;
 
         let signal_id: SignalId = Id::new(self.identifiers.new_id())?;
-        let signal = match result.action {
+        // `proposed_levels` is the strategy's own entry/stop/target
+        // proposal, carried alongside `signal` purely so it can be
+        // persisted on the `TrainingRecord` below — label computation
+        // (`label_pending_decisions`) needs it later and has no other
+        // way to recover it once this call returns.
+        let (signal, proposed_levels): (TradeSignal, Option<PriceLevels>) = match result.action {
             SignalAction::Hold => {
                 let reasons = if result.reasons.is_empty() {
                     vec![Reason::new("no actionable condition met")]
                 } else {
                     result.reasons.clone()
                 };
-                TradeSignal::hold(
-                    signal_id,
-                    symbol.clone(),
-                    timeframe,
-                    strategy.name().clone(),
-                    strategy.version().clone(),
-                    detection.regime,
-                    result.confidence,
-                    reasons,
-                    now,
-                    self.engine_version.clone(),
-                )?
+                (
+                    TradeSignal::hold(
+                        signal_id,
+                        symbol.clone(),
+                        timeframe,
+                        strategy.name().clone(),
+                        strategy.version().clone(),
+                        detection.regime,
+                        result.confidence,
+                        reasons,
+                        now,
+                        self.engine_version.clone(),
+                    )?,
+                    None,
+                )
             }
             SignalAction::Buy | SignalAction::Sell => {
                 let side = if result.action == SignalAction::Buy {
@@ -219,22 +242,29 @@ impl EvaluateSignalPort for EvaluateMarketSignalUseCase {
                 } else {
                     result.reasons.clone()
                 };
-                TradeSignal::actionable(
-                    signal_id,
-                    symbol.clone(),
-                    timeframe,
-                    side,
-                    strategy.name().clone(),
-                    strategy.version().clone(),
-                    detection.regime,
-                    entry,
-                    stop,
-                    target,
-                    result.confidence,
-                    reasons,
-                    now,
-                    self.engine_version.clone(),
-                )?
+                (
+                    TradeSignal::actionable(
+                        signal_id,
+                        symbol.clone(),
+                        timeframe,
+                        side,
+                        strategy.name().clone(),
+                        strategy.version().clone(),
+                        detection.regime,
+                        entry,
+                        stop,
+                        target,
+                        result.confidence,
+                        reasons,
+                        now,
+                        self.engine_version.clone(),
+                    )?,
+                    Some(PriceLevels {
+                        entry,
+                        stop,
+                        target,
+                    }),
+                )
             }
         };
 
@@ -266,6 +296,7 @@ impl EvaluateSignalPort for EvaluateMarketSignalUseCase {
             adjusted_confidence: signal.confidence(),
             model_prediction: None,
             rejection_reason: None,
+            proposed_levels,
         };
         let decision_context = DecisionContext {
             feature_set,

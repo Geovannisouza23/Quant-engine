@@ -1,6 +1,6 @@
 use crate::domain::prediction::ModelPrediction;
 use crate::domain::shared::{DecisionId, SignalId};
-use crate::domain::signal::{Confidence, SignalAction};
+use crate::domain::signal::{Confidence, PriceLevels, SignalAction};
 
 use super::rejection_reason::RejectionReason;
 
@@ -19,6 +19,14 @@ pub struct QuantitativeDecision {
     pub adjusted_confidence: Confidence,
     pub model_prediction: Option<ModelPrediction>,
     pub rejection_reason: Option<RejectionReason>,
+    /// The strategy's own entry/stop/target proposal for `Buy`/`Sell`
+    /// (`None` for `Hold` or a rejected decision) — captured here purely
+    /// as an informational record of what was proposed, for later label
+    /// computation (`application::usecase::label_pending_decisions`).
+    /// Not a sizing or execution field: it never carries quantity,
+    /// leverage, or an approval — the Trading Core's own Risk Manager
+    /// decides all of that independently, using its own numbers.
+    pub proposed_levels: Option<PriceLevels>,
 }
 
 impl QuantitativeDecision {

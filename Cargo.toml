@@ -37,6 +37,9 @@ tower-http = { version = "0.7.0", features = ["trace"] }
 # messaging
 async-nats = "0.50.0"
 
+# cross-service idempotency dedup (optional — see config::redis::RedisConfig)
+redis = { version = "1.4.1", features = ["tokio-comp", "connection-manager"] }
+
 # persistence (optional local persistence)
 sqlx = { version = "0.9.0", features = ["runtime-tokio", "tls-rustls", "postgres", "rust_decimal", "uuid", "chrono", "migrate"] }
 
@@ -98,7 +101,7 @@ proptest = "1.11.0"
 rust_decimal = { version = "1.42.1", features = ["proptest"] }
 tempfile = "3.15"
 testcontainers = "0.27.3"
-testcontainers-modules = { version = "0.15.0", features = ["postgres", "nats"] }
+testcontainers-modules = { version = "0.15.0", features = ["postgres", "nats", "redis"] }
 
 [[bench]]
 name = "indicators"

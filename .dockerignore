@@ -1,0 +1,31 @@
+# Mirrors .gitignore, plus VCS/CI metadata — none of this belongs in the
+# build context. /target/ alone is multiple GB after a local build; without
+# this file every `docker build` (and every Testcontainers-driven build in
+# tests/integration) tars it up and transfers it, dwarfing the actual
+# compile time.
+/target/
+
+.env
+.env.*
+!.env.example
+
+/data/
+/model-registry/
+/datasets/
+
+*.log
+*.prof
+*.trace
+
+/coverage/
+/tarpaulin-report.html
+/criterion/
+
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+
+.git/
+.github/

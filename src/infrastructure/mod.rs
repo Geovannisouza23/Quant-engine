@@ -3,6 +3,7 @@
 //! ID generation. Nothing outside this module (and `src/app`, which
 //! wires it up) references a type from here directly.
 
+pub mod cache;
 pub mod clock;
 pub mod dataset;
 pub mod execution;

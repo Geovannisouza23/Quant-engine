@@ -15,8 +15,9 @@ use thiserror::Error;
 
 use crate::application::ports::output::ModelInferenceError;
 use crate::application::ports::output::{
-    BacktestRepository, Clock, DatasetSink, DecisionRepository, EventBus, FeatureRepository,
-    IdentifierGenerator, ModelInference, ModelRegistry, OptimizationRepository, ResourceScheduler,
+    BacktestRepository, CandleHistory, Clock, DatasetSink, DecisionRepository, EventBus,
+    FeatureRepository, IdentifierGenerator, ModelInference, ModelRegistry, OptimizationRepository,
+    ResourceScheduler,
 };
 use crate::config::{InferenceProvider, Settings};
 use crate::domain::feature::FeatureSet;
@@ -24,6 +25,7 @@ use crate::domain::feature::FeatureVersion;
 use crate::domain::prediction::{
     ModelMetadata, ModelName, ModelPrediction, ModelStage, ModelVersion,
 };
+use crate::infrastructure::cache::RedisDedupStore;
 use crate::infrastructure::clock::system_clock::SystemClock;
 use crate::infrastructure::dataset::LocalDatasetSink;
 use crate::infrastructure::execution::{SemaphoreResourceScheduler, TokioTaskExecutor};
@@ -35,7 +37,8 @@ use crate::infrastructure::model::{
     DisabledModel, InMemoryTestModel, ModelLoader, RemoteGrpcModel,
 };
 use crate::infrastructure::repository::memory::{
-    InMemoryBacktestRepository, InMemoryDecisionRepository, InMemoryFeatureRepository,
+    InMemoryBacktestRepository, InMemoryCandleHistory, InMemoryDecisionRepository,
+    InMemoryFeatureRepository,
 };
 use crate::infrastructure::repository::postgres::PostgresBacktestRepository;
 
@@ -45,6 +48,11 @@ pub enum ProviderError {
     Nats {
         url: String,
         source: nats::NatsClientError,
+    },
+    #[error("failed to connect to the required Redis server at {url}: {source}")]
+    Redis {
+        url: String,
+        source: crate::infrastructure::cache::RedisDedupError,
     },
     #[error("timed out after {waited_secs}s connecting to the required NATS server at {url}")]
     NatsConnectTimeout { url: String, waited_secs: u64 },
@@ -116,6 +124,28 @@ pub async fn build_event_bus(
     }
 }
 
+/// Mirrors `build_event_bus`'s optionality: a reachable Redis is
+/// preferred but never mandatory unless `settings.redis.required` says
+/// otherwise. `None` means "no Redis" — the `Inbox` falls back to its
+/// pre-existing `moka`-only dedup, exactly as it behaved before this
+/// was added.
+pub async fn build_redis_dedup_store(
+    settings: &Settings,
+) -> Result<Option<RedisDedupStore>, ProviderError> {
+    let cfg = &settings.redis;
+    match RedisDedupStore::connect(&cfg.url).await {
+        Ok(store) => Ok(Some(store)),
+        Err(err) if cfg.required => Err(ProviderError::Redis {
+            url: cfg.url.clone(),
+            source: err,
+        }),
+        Err(err) => {
+            tracing::warn!(error = %err, url = %cfg.url, "redis unavailable at startup; the NATS Inbox falls back to per-process moka dedup only");
+            Ok(None)
+        }
+    }
+}
+
 async fn try_build_nats_event_bus(
     settings: &Settings,
 ) -> Result<(NatsEventBus, async_nats::jetstream::Context), ProviderError> {
@@ -173,6 +203,15 @@ pub async fn build_backtest_repositories(
 /// process restart). Tracked in `docs/decisions`; not fixed here.
 pub fn build_decision_repository() -> Arc<dyn DecisionRepository> {
     Arc::new(InMemoryDecisionRepository::new())
+}
+
+/// Always in-memory, same as `build_decision_repository` — see
+/// `CandleHistory`'s own doc comment for why that's by design here,
+/// not a gap.
+pub fn build_candle_history(settings: &Settings) -> Arc<dyn CandleHistory> {
+    Arc::new(InMemoryCandleHistory::new(
+        settings.label.candle_history_capacity,
+    ))
 }
 
 pub fn build_feature_repository() -> Arc<dyn FeatureRepository> {

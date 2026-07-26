@@ -6,11 +6,21 @@
 # targets. Building also needs outbound HTTPS (protoc is vendored via
 # `protoc-bin-vendored`, no network needed for that part, but the ONNX
 # Runtime download and crates.io itself both require it).
-FROM rust:1.96-slim-bookworm AS builder
+#
+# trixie (Debian 13), not bookworm (Debian 12): the prebuilt ONNX Runtime
+# binary `ort`'s download-binaries feature fetches requires glibc >= 2.38
+# (`__isoc23_strtoll`/`__isoc23_strtoull`, the ISO C23 strtol additions).
+# bookworm ships glibc 2.36 and fails to link with "undefined symbol"
+# errors against onnxruntime's bundled nlohmann/json and protobuf-lite
+# object files — verified empirically, not a hypothetical. Runtime stage
+# must match (a glibc-2.39+ binary will not run against bookworm's
+# glibc 2.36 at runtime either).
+FROM rust:1.96-slim-trixie AS builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     pkg-config \
+    g++ \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -31,8 +41,9 @@ RUN cargo build --release \
 
 # --- Runtime -----------------------------------------------------------------
 # glibc (not distroless/Alpine) for the same ONNX Runtime binary-
-# compatibility reason as the builder stage.
-FROM debian:bookworm-slim AS runtime
+# compatibility reason as the builder stage; trixie to match the builder's
+# glibc version (see the builder stage's comment above).
+FROM debian:trixie-slim AS runtime
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \

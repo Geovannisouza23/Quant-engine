@@ -19,13 +19,15 @@ use crate::application::query::{
 };
 use crate::application::usecase::{
     AnalyzeMarketRegimeUseCase, CalculateMarketFeaturesUseCase, EvaluateMarketSignalUseCase,
-    EvaluateModelUseCase, ExportDatasetUseCase, RegisterDecisionOutcomeUseCase,
-    ReloadApprovedModelUseCase, RunBacktestUseCase, RunOptimizationUseCase,
-    ValidateStrategyUseCase,
+    EvaluateModelUseCase, ExportDatasetUseCase, LabelPendingDecisionsUseCase,
+    RegisterDecisionOutcomeUseCase, ReloadApprovedModelUseCase, RunBacktestUseCase,
+    RunOptimizationUseCase, ValidateStrategyUseCase,
 };
 use crate::config::{Settings, SettingsLoadError};
+use crate::domain::dataset::LabelVersion;
 use crate::domain::shared::{DomainError, parse_decimal_str};
 use crate::domain::signal::Confidence;
+use crate::infrastructure::cache::RedisDedupStore;
 use crate::infrastructure::observability::metrics::MetricsHandle;
 use crate::interfaces::grpc::service::QuantEngineGrpcService;
 use crate::interfaces::http::HttpState;
@@ -56,6 +58,15 @@ pub struct Application {
     pub register_outcome_port: Arc<dyn RegisterOutcomePort>,
     pub reload_model_port: Arc<dyn ReloadModelPort>,
     pub jetstream: Option<async_nats::jetstream::Context>,
+    pub redis_dedup: Option<RedisDedupStore>,
+    /// Only ever spawned by `app::lifecycle::run` (the `quant-realtime`
+    /// binary) — `DecisionRepository`/`CandleHistory` are in-memory and
+    /// per-process, so this job only has anything to do in the process
+    /// that actually created the records (see `app::lifecycle`'s doc
+    /// comment on `maybe_spawn_label_job`). Built here regardless, for
+    /// every binary, so `bootstrap` doesn't need a worker-vs-realtime
+    /// fork — it just costs one unused `Arc` in worker processes.
+    pub label_pending_decisions: Arc<LabelPendingDecisionsUseCase>,
 }
 
 pub async fn bootstrap(
@@ -67,6 +78,7 @@ pub async fn bootstrap(
     let task_executor = providers::build_task_executor();
     let resource_scheduler = providers::build_resource_scheduler(&settings);
     let (event_bus, jetstream) = providers::build_event_bus(&settings).await?;
+    let redis_dedup = providers::build_redis_dedup_store(&settings).await?;
     let (backtest_repository, optimization_repository) =
         providers::build_backtest_repositories(&settings).await?;
     let decision_repository = providers::build_decision_repository();
@@ -86,6 +98,16 @@ pub async fn bootstrap(
     let ensemble_max_divergence =
         parse_decimal_str(&settings.strategy.default_ensemble_max_divergence)?;
 
+    let candle_history = providers::build_candle_history(&settings);
+    let label_version = LabelVersion::new(&settings.label.label_version)?;
+    let label_pending_decisions = Arc::new(LabelPendingDecisionsUseCase::new(
+        decision_repository.clone(),
+        candle_history.clone(),
+        regime_detector.clone(),
+        label_version,
+        settings.label.horizon_candles,
+        settings.label.batch_size,
+    ));
     let evaluate_signal: Arc<dyn EvaluateSignalPort> = Arc::new(EvaluateMarketSignalUseCase::new(
         strategy_registry.clone(),
         regime_detector.clone(),
@@ -98,6 +120,7 @@ pub async fn bootstrap(
         identifiers.clone(),
         event_bus.clone(),
         decision_repository.clone(),
+        candle_history.clone(),
     ));
 
     let calculate_features: Arc<dyn CalculateFeaturesPort> =
@@ -214,5 +237,7 @@ pub async fn bootstrap(
         register_outcome_port,
         reload_model_port,
         jetstream,
+        redis_dedup,
+        label_pending_decisions,
     })
 }

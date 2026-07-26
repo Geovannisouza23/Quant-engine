@@ -62,9 +62,10 @@ test-lib:
 test-unit:
 	$(CARGO) test --test unit --test property --test architecture --test contract --test dataset --test model
 
-# Requires Docker (testcontainers spins up real Postgres/NATS containers).
+# Requires Docker (testcontainers spins up real Postgres/NATS/Redis containers).
 test-integration:
-	$(CARGO) test --test integration --test failure -- --test-threads=1
+	RUN_DOCKER_TESTS=1 $(CARGO) test --lib redis_backed_inbox_dedups_across_independent_instances
+	RUN_DOCKER_TESTS=1 $(CARGO) test --test integration --test failure -- --test-threads=1
 
 test-all: test-lib test-unit test-integration
 

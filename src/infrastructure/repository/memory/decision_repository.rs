@@ -122,4 +122,22 @@ impl DecisionRepository for InMemoryDecisionRepository {
             .cloned()
             .collect())
     }
+
+    async fn find_pending_labels(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<TrainingRecord>, RepositoryError> {
+        let guard = self
+            .by_record_id
+            .lock()
+            .map_err(|_| RepositoryError::OperationFailed("poisoned lock".to_string()))?;
+        let mut pending: Vec<TrainingRecord> = guard
+            .values()
+            .filter(|r| r.label.is_none())
+            .cloned()
+            .collect();
+        pending.sort_by_key(|r| r.observation_timestamp.value());
+        pending.truncate(limit);
+        Ok(pending)
+    }
 }

@@ -74,4 +74,17 @@ and not the other five originally planned:
 - `quant.model.approved` → mirrors `ReloadApprovedModel`.
 
 Both use the Inbox Pattern (`infrastructure::messaging::nats::consumer::Inbox`)
-for consumer-side deduplication on top of JetStream's own redelivery.
+for consumer-side deduplication on top of JetStream's own redelivery,
+extended with an optional Redis-backed claim
+(`infrastructure::cache::redis::RedisDedupStore`) so dedup survives a
+restart and is shared across the four binaries that all run these
+consumers — see `docs/decisions/0009-redis-backed-inbox-extension.md`.
+
+trading-core (Go) now publishes both — see its own
+`docs/decisions/0011-real-nats-client-and-redis.md` — which resolves
+0006's "proposed contract, no confirmed publisher" caveat for these two
+subjects specifically. It also runs its own consumer against
+`quant.backtest.*.events`/`quant.optimization.*.events`, forwarding
+`BacktestCompleted`/`BacktestFailed`/`OptimizationCompleted` to its
+dashboard WebSocket — the reverse direction from the two subjects above,
+using the outbound envelope this crate already publishes.

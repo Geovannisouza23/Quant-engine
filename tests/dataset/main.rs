@@ -65,6 +65,7 @@ fn sample_record(symbol: &str) -> TrainingRecord {
             adjusted_confidence: Confidence::new(dec!(0.7)).unwrap(),
             model_prediction: None,
             rejection_reason: None,
+            proposed_levels: None,
         },
         decision_context: DecisionContext {
             feature_set,

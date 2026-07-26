@@ -53,4 +53,20 @@ pub trait DecisionRepository: Send + Sync {
         start: crate::domain::shared::Timestamp,
         end: crate::domain::shared::Timestamp,
     ) -> Result<Vec<TrainingRecord>, RepositoryError>;
+
+    /// Every `TrainingRecord` not yet labeled (`label.is_none()`),
+    /// oldest `observation_timestamp` first, capped at `limit`. For
+    /// `application::usecase::label_pending_decisions`. "Pending" means
+    /// only "not yet labeled" — whether enough forward candle data
+    /// actually exists to label it is that use case's concern (via
+    /// `CandleHistory`), not this repository's: a time-based filter
+    /// here would either duplicate horizon math this layer shouldn't
+    /// own, or risk excluding a record that's actually ready. `limit`
+    /// keeps one poll from scanning an unbounded backlog — a backlog
+    /// larger than `limit` still makes steady progress across polls,
+    /// since labeled records naturally drop out of this set.
+    async fn find_pending_labels(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<TrainingRecord>, RepositoryError>;
 }
